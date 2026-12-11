@@ -17,6 +17,28 @@ function sourceRows(template, draft) {
   });
 }
 
+function digestShort(digest) {
+  return typeof digest === "string" && digest.length > 16 ? digest.slice(0, 16) + "…" : (digest ?? "—");
+}
+
+function signersTable(signers, label) {
+  if (!signers?.length) return null;
+  return gridTable(
+    ["复核人", "结论来源", "记录", "签认时间", "证据版本", "对应产物", "产物摘要"],
+    signers.map(signer => [
+      node("strong", { class: "signer-name" }, signer.reviewer),
+      badge(signer.source === "scope-approval" ? "批准记录" : "独立签认",
+        signer.source === "scope-approval" ? "accent" : "good"),
+      signer.ref,
+      displayTime(signer.at),
+      codeText(signer.evidence?.version ?? "—"),
+      codeText(signer.evidence?.artifact ?? "—"),
+      codeText(digestShort(signer.evidence?.digest))
+    ]),
+    label
+  );
+}
+
 function receiptOptions(state) {
   return [
     { id: "", label: "请选择确认单" },
@@ -57,6 +79,12 @@ function handoffEditor(state) {
       })
     )
   );
+  if (draft.signers?.length) {
+    section.append(node("div", { class: "signer-block" },
+      node("p", { class: "muted" }, "签发将采用以下两名独立复核人及其同一份出口产物证据，并写入交接记录供复验。"),
+      signersTable(draft.signers, "本次交接实际采用的复核人")
+    ));
+  }
   if (draft.reasons.length) section.append(bulletList(draft.reasons));
   const previous = lastHandoff(state);
   if (previous) section.append(previous);
@@ -72,6 +100,14 @@ function recordedFields(record) {
   return details("看已签发的值", gridTable(["栏目", "确认出口", "值"], rows, "已签发的交接值"));
 }
 
+function recordedSigners(record) {
+  if (!record.signers?.length) {
+    return details("核对两名复核人及产物", message("该交接记录没有双人签认凭据。", "bad"));
+  }
+  return details("核对实际采用的两名复核人及产物",
+    signersTable(record.signers, "交接记录的双人签认凭据"), true);
+}
+
 function handoffHistory(state) {
   const section = panel("已签发交接");
   const history = state.past();
@@ -79,13 +115,13 @@ function handoffHistory(state) {
     section.append(message("当前构建没有交接记录。"));
     return section;
   }
-  section.append(gridTable(["交接", "确认单", "当前适用性", "交接值"], history.map(({ record, status }) => [
+  section.append(gridTable(["交接", "确认单", "当前适用性", "交接值与签认凭据"], history.map(({ record, status }) => [
     node("div", {}, "#" + record.number + " · " + record.label,
       node("div", { class: "muted" }, displayTime(record.at))),
     button("#" + record.receipt, "open-receipt", { key: record.receipt }),
     node("div", {}, badge(status.current ? "仍可使用" : "停止使用", status.current ? "good" : "bad"),
       node("div", { class: "muted" }, status.reason)),
-    recordedFields(record)
+    node("div", { class: "record-details" }, recordedFields(record), recordedSigners(record))
   ]), "交接历史"));
   return section;
 }

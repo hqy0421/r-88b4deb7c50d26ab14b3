@@ -1,18 +1,21 @@
-import { compareReports, reportBuild } from "../audit/report.js";
+import { compareReports, reportBuild, reportRow } from "../audit/report.js";
+import { portIdentity } from "../audit/port.js";
 import { reconcileBuild } from "../audit/reconcile.js";
 import { ApprovalSession } from "../approval/session.js";
 import { projectTicketImpact } from "../approval/impact.js";
+import { resolveDualSign, DUAL_SIGN_PORTS } from "../approval/signoff.js";
 import { classifyReceipt } from "../runtime/confirm.js";
 import { ticketOverview } from "../runtime/preflight.js";
 import { HandoffModel } from "./handoff-model.js";
 
 export class DeskModel {
-  constructor({ workspace, ledger, service, register, loader, journal }) {
+  constructor({ workspace, ledger, service, register, loader, journal, signoffs }) {
     this.workspace = workspace;
     this.ledger = ledger;
     this.service = service;
     this.register = register;
     this.loader = loader;
+    this.signoffs = signoffs ?? null;
     this.handoffs = new HandoffModel(this, journal);
     this.buildChoices = [];
     this.report = null;
@@ -28,6 +31,8 @@ export class DeskModel {
     this.reconciliation = null;
     this.operator = "";
     this.reason = "";
+    this.signoffReviewer = "";
+    this.signoffNote = "";
     this.result = null;
     this.notices = [];
     this.busy = false;
@@ -55,6 +60,7 @@ export class DeskModel {
     this.result = null;
     this.receiptNumber = null;
     this.reason = "";
+    this.signoffNote = "";
     this.query = "";
   }
 
@@ -88,7 +94,7 @@ export class DeskModel {
   }
 
   previewScope() {
-    return projectTicketImpact(this.session, this.workspace.host);
+    return projectTicketImpact(this.session, this.workspace.host, this.signoffs);
   }
 
   saveScope() {
@@ -98,6 +104,44 @@ export class DeskModel {
     this.result = null;
     this.reason = "";
     this.tell("批准版次 #" + saved.approval.revision + " 已保存。批准 " + granted + " 项，撤出 " + withdrawn + " 项。", "good");
+  }
+
+  dualPortIds() {
+    return DUAL_SIGN_PORTS.filter(portId => this.report.rows.some(row => row.id === portId));
+  }
+
+  dualStatus(portId) {
+    return resolveDualSign(this.report, portId, this.scope(), this.signoffs);
+  }
+
+  signoffRecords(portId) {
+    return this.signoffs ? this.signoffs.forPort(this.report.build, portId) : [];
+  }
+
+  submitSignoff(portId = DUAL_SIGN_PORTS[0]) {
+    if (!this.signoffs) throw new Error("签认台账不可用");
+    const row = reportRow(this.report, portId);
+    if (!row) throw new Error("签认对象不在当前构建编目中：" + portId);
+    if (!row.eligible) throw new Error("审计隔离出口不能签认 " + portId);
+    const reviewer = this.signoffReviewer.trim();
+    if (!reviewer) throw new Error("请填写复核人姓名");
+    const result = this.signoffs.submit({
+      build: this.report.build,
+      port: portId,
+      evidence: portIdentity(row),
+      reviewer,
+      note: this.signoffNote
+    });
+    this.signoffNote = "";
+    if (result.status === "duplicate") {
+      this.tell("复核人「" + result.record.reviewer + "」已对该证据签认过（签认 #"
+        + result.record.number + "），重复提交只计一次。", "neutral");
+    } else {
+      const status = this.dualStatus(portId);
+      this.tell("已记录 " + reviewer + " 对「" + row.label + "」同一出口证据的签认 #"
+        + result.record.number + "；双人签认进度 " + status.count + "/" + status.requiredCount
+        + (status.ready ? "，排版确认现已可签发。" : "。"), status.ready ? "good" : "neutral");
+    }
   }
 
   visiblePorts() {
@@ -113,7 +157,7 @@ export class DeskModel {
   }
 
   tickets() {
-    return ticketOverview(this.workspace.host, this.report, this.scope());
+    return ticketOverview(this.workspace.host, this.report, this.scope(), this.signoffs);
   }
 
   activeTicket() {
@@ -144,7 +188,7 @@ export class DeskModel {
     const tickets = new Map(this.workspace.host.tickets.map(ticket => [ticket.id, ticket]));
     return this.register.list().reverse().map(receipt => ({
       receipt,
-      assessment: classifyReceipt(this.report, approval, receipt, tickets.get(receipt.ticket))
+      assessment: classifyReceipt(this.report, approval, receipt, tickets.get(receipt.ticket), this.signoffs)
     }));
   }
 

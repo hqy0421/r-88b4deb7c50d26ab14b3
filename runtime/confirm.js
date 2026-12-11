@@ -3,15 +3,21 @@ import { executePort, implementationFor, reproduceWitness } from "./operation.js
 import { explainPlan, planTicket } from "./preflight.js";
 
 export class ConfirmationService {
-  constructor(ledger, loader, register, clock = () => new Date().toISOString()) {
+  constructor(ledger, loader, register, signoffs = null, clock = () => new Date().toISOString()) {
+    // 兼容把时钟函数作为第四个参数传入的旧调用。
+    if (typeof signoffs === "function") {
+      clock = signoffs;
+      signoffs = null;
+    }
     this.ledger = ledger;
     this.loader = loader;
     this.register = register;
+    this.signoffs = signoffs;
     this.clock = clock;
   }
 
   prepare(report, ticket) {
-    return planTicket(report, this.ledger.current(report), ticket);
+    return planTicket(report, this.ledger.current(report), ticket, this.signoffs);
   }
 
   async confirm(report, ticket) {
@@ -53,6 +59,14 @@ export class ConfirmationService {
         calls: receiptCalls
       };
     }
+    const latestPlan = this.prepare(report, ticket);
+    if (!latestPlan.ready) {
+      return {
+        status: "blocked",
+        reasons: ["确认进行期间的双人签认或出口条件发生变化，请重新提交", ...explainPlan(latestPlan)],
+        calls: receiptCalls
+      };
+    }
     const receipt = this.register.issue({
       ticket: ticket.id,
       label: ticket.label,
@@ -66,7 +80,7 @@ export class ConfirmationService {
   }
 }
 
-export function classifyReceipt(report, approval, receipt, ticket = null) {
+export function classifyReceipt(report, approval, receipt, ticket = null, signoffs = null) {
   if (receipt.build !== report.build || receipt.key !== report.key) {
     return { state: "foreign", reasons: ["确认单属于另一审计构建"] };
   }
@@ -83,7 +97,7 @@ export function classifyReceipt(report, approval, receipt, ticket = null) {
     }
   }
   if (ticket) {
-    const plan = planTicket(report, approval, ticket);
+    const plan = planTicket(report, approval, ticket, signoffs);
     if (!plan.ready) reasons.push(...explainPlan(plan));
     reasons.push(...matchCalls(receipt, plan));
   } else {

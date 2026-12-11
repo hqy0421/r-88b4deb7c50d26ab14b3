@@ -1,18 +1,9 @@
 import { approvalCandidates } from "../audit/report.js";
-import { canonical, fields, id, list, ordinal, textValue, digest, unique, oneOf } from "../contract/fields.js";
-import { parseSignature } from "../contract/abi.js";
+import { canonical, fields, id, list, ordinal, textValue, unique, oneOf } from "../contract/fields.js";
+import { readPortIdentity } from "../contract/identity.js";
 
 function readPort(raw, path) {
-  fields(raw, ["port", "capability", "version", "abi", "artifact", "digest"], path);
-  parseSignature(raw.abi, path + ".abi");
-  return {
-    port: id(raw.port, path + ".port"),
-    capability: id(raw.capability, path + ".capability"),
-    version: textValue(raw.version, path + ".version", 32),
-    abi: raw.abi,
-    artifact: id(raw.artifact, path + ".artifact"),
-    digest: digest(raw.digest, path + ".digest")
-  };
+  return readPortIdentity(raw, path);
 }
 
 function readApproval(raw, path) {

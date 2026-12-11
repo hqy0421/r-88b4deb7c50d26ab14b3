@@ -450,3 +450,58 @@ code {
     grid-template-columns: minmax(68px, 0.4fr) minmax(0, 1fr);
   }
 }
+
+/* 双人签认 */
+.signoff-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px;
+  background: var(--subtle);
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+.signoff-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  align-items: end;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+.signoff-form .actions {
+  grid-column: 1 / -1;
+}
+.dual-condition {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.dual-condition .muted {
+  font-size: 0.86rem;
+}
+.signer-name {
+  overflow-wrap: anywhere;
+}
+.signer-block {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+.record-details {
+  display: grid;
+  gap: 8px;
+  min-width: 220px;
+}
+.record-details details > summary {
+  cursor: pointer;
+  color: var(--blue);
+  font-size: 0.88rem;
+}
+.signoff-card details summary {
+  cursor: pointer;
+  color: var(--blue);
+}

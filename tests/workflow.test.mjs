@@ -7,6 +7,7 @@ import { Workspace } from "../evidence/workspace.js";
 import { compareReports, eligiblePorts, reportBuild } from "../audit/report.js";
 import { reconcileBuild } from "../audit/reconcile.js";
 import { ApprovalLedger } from "../approval/ledger.js";
+import { SignoffJournal } from "../approval/signoff.js";
 import { MemoryStorage } from "./memory.mjs";
 import { ApprovalSession } from "../approval/session.js";
 import { projectTicketImpact } from "../approval/impact.js";
@@ -29,11 +30,12 @@ async function setup() {
   const report = reportBuild(build, workspace.host);
   const store = new MemoryStorage();
   const ledger = new ApprovalLedger(store);
+  const signoffs = new SignoffJournal(store);
   const register = new ConfirmationRegister(store);
   const loader = new ArtifactLoader(transport);
-  const service = new ConfirmationService(ledger, loader, register);
+  const service = new ConfirmationService(ledger, loader, register, signoffs);
   const ticket = id => workspace.host.tickets.find(ticket => ticket.id === id);
-  return { transport, workspace, build, report, ledger, loader, service, register, ticket };
+  return { transport, workspace, build, report, ledger, signoffs, loader, service, register, ticket };
 }
 
 test("真实编目区分隔离原因，内部实现不参与上架", async () => {
@@ -84,8 +86,8 @@ test("批准影响预览预测将放行的确认，草稿不会改变运行时�
   assert.equal(projectTicketImpact(session, workspace.host).state, "stale");
 });
 
-test("已批准标题确认和被阻止排版的资源读取不同，撤出后旧凭据失效", async () => {
-  const { report, ledger, transport, ticket, service, register } = await setup();
+test("已批准标题确认和被阻止排版的资源读取不同，双人签认后排版放行，撤出后旧凭据失效", async () => {
+  const { report, ledger, signoffs, transport, ticket, service, register } = await setup();
   ledger.replace(report, ["caption"], 0, "复核人", "使用标题");
   const blocked = await service.confirm(report, ticket("layout-review"));
   assert.equal(blocked.status, "blocked");
@@ -93,14 +95,32 @@ test("已批准标题确认和被阻止排版的资源读取不同，撤出后�
   const confirmed = await service.confirm(report, ticket("title-review"));
   assert.equal(confirmed.status, "confirmed");
   assert.equal(confirmed.calls[0].output.caption, "冬季目录");
-  ledger.replace(report, ["caption", "layout"], 1, "复核人", "增加排版");
+  const layoutGrant = ledger.replace(report, ["caption", "layout"], 1, "复核人", "增加排版");
+  const layoutEvidence = layoutGrant.ports.find(port => port.port === "layout");
+  // 只有批准记录中的一名复核人时，排版预检仍被双人签认闸门阻止。
+  const waiting = service.prepare(report, ticket("layout-review"));
+  assert.equal(waiting.ready, false);
+  assert.match(waiting.calls.find(call => call.port === "layout").issues.join("；"), /两名相互独立的复核人/);
+  assert.equal((await service.confirm(report, ticket("layout-review"))).status, "blocked");
+  // 第二名独立复核人对同一份出口证据签认；同一人重复提交只计一次。
+  const firstSign = signoffs.submit({
+    build: report.build, port: "layout", evidence: layoutEvidence,
+    reviewer: "排版复核乙", note: "核对宽度样例"
+  });
+  assert.equal(firstSign.status, "issued");
+  const repeatSign = signoffs.submit({
+    build: report.build, port: "layout", evidence: layoutEvidence, reviewer: "排版复核乙"
+  });
+  assert.equal(repeatSign.status, "duplicate");
+  assert.equal(signoffs.forPort(report.build, "layout").length, 1);
+  assert.equal(service.prepare(report, ticket("layout-review")).ready, true);
   const layout = await service.confirm(report, ticket("layout-review"));
   assert.equal(layout.status, "confirmed");
   assert.deepEqual(layout.calls[1].output, { width: 12, fits: true });
   assert.equal(transport.history().filter(row => row.path.includes("/artifacts/")).length, 2);
   ledger.replace(report, ["caption"], 2, "复核人", "撤出排版");
-  assert.equal(classifyReceipt(report, ledger.current(report), register.get(1), ticket("title-review")).state, "active");
-  assert.equal(classifyReceipt(report, ledger.current(report), register.get(2), ticket("layout-review")).state, "withdrawn");
+  assert.equal(classifyReceipt(report, ledger.current(report), register.get(1), ticket("title-review"), signoffs).state, "active");
+  assert.equal(classifyReceipt(report, ledger.current(report), register.get(2), ticket("layout-review"), signoffs).state, "withdrawn");
 });
 
 test("读取过程中批准改变，本次确认不写入登记册", async () => {
@@ -140,19 +160,38 @@ test("本机产物响应支持内容版本确认并提供正确媒体类型", as
   assert.equal(validated.status, 304);
 });
 
-test("排版交接使用实际出口返回值，重复签发复用记录，撤出宽度后停止交接", async () => {
-  const { report, ledger, workspace, ticket, service, register } = await setup();
+test("排版交接使用实际出口返回值，记录两名复核人与产物，重复签发复用，撤出宽度后停止", async () => {
+  const { report, ledger, signoffs, workspace, ticket, service, register } = await setup();
   const template = workspace.host.handoffs[0];
   const layout = ticket("layout-review");
   const journal = new HandoffJournal(new MemoryStorage());
   const grant = ledger.replace(report, ["caption", "layout"], 0, "复核人", "排版");
-  const { receipt } = await service.confirm(report, layout);
-  assert.equal(journal.save(report, grant, receipt, ticket("title-review"), template).status, "blocked");
-  const issued = journal.save(report, grant, receipt, layout, template);
+  const layoutEvidence = grant.ports.find(port => port.port === "layout");
+  // 未完成双人签认时，排版确认本身不签发。
+  assert.equal((await service.confirm(report, layout)).status, "blocked");
+  signoffs.submit({
+    build: report.build, port: "layout", evidence: layoutEvidence,
+    reviewer: "交接复核乙", note: "同一宽度证据"
+  });
+  const layoutOutcome = await service.confirm(report, layout);
+  assert.equal(layoutOutcome.status, "confirmed");
+  const { receipt } = layoutOutcome;
+  assert.equal(journal.save(report, grant, receipt, ticket("title-review"), template, signoffs).status, "blocked");
+  const issued = journal.save(report, grant, receipt, layout, template, signoffs);
   assert.equal(issued.status, "issued");
   assert.deepEqual(issued.record.values.map(value => value.value), ["冬季目录", 12]);
-  assert.equal(journal.save(report, grant, receipt, layout, template).status, "existing");
+  // 交接记录留存实际采用的两名独立复核人及各自对应的同一产物证据。
+  assert.equal(issued.record.signers.length, 2);
+  assert.deepEqual(issued.record.signers.map(signer => signer.reviewer), ["复核人", "交接复核乙"]);
+  assert.ok(issued.record.signers.every(signer => signer.evidence.port === "layout"));
+  assert.ok(issued.record.signers.every(signer => signer.evidence.digest === layoutEvidence.digest));
+  assert.equal(issued.record.signers[0].source, "scope-approval");
+  assert.equal(issued.record.signers[1].source, "signoff");
+  const recheck = recheckHandoff(issued.record, report, grant, register, workspace.host, signoffs);
+  assert.equal(recheck.current, true);
+  assert.match(recheck.reason, /复核人：复核人、交接复核乙/);
+  assert.equal(journal.save(report, grant, receipt, layout, template, signoffs).status, "existing");
   const reduced = ledger.replace(report, ["caption"], 1, "复核人", "撤出宽度");
-  assert.equal(journal.save(report, reduced, receipt, layout, template).status, "blocked");
-  assert.equal(recheckHandoff(issued.record, report, reduced, register, workspace.host).current, false);
+  assert.equal(journal.save(report, reduced, receipt, layout, template, signoffs).status, "blocked");
+  assert.equal(recheckHandoff(issued.record, report, reduced, register, workspace.host, signoffs).current, false);
 });

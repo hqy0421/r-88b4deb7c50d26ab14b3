@@ -16,6 +16,18 @@ function ticketMatrix(model) {
   ]), "确认单预检概览");
 }
 
+function dualCondition(entry) {
+  if (!entry.dual) return null;
+  const dual = entry.dual;
+  const names = dual.signers.map(signer => signer.reviewer).join("、");
+  return node("div", {
+    class: "dual-condition", id: "dual-" + entry.port, "data-ready": String(dual.ready)
+  },
+    badge("双人签认 " + dual.count + "/" + dual.requiredCount, dual.ready ? "good" : "warning"),
+    node("span", { class: "muted" }, names ? "已计入：" + names : "尚无同一证据的独立签认")
+  );
+}
+
 function callRequirements(entry) {
   const { call, permit, row, ready } = entry;
   const conditions = definitions([
@@ -33,6 +45,7 @@ function callRequirements(entry) {
       badge(ready ? "就绪" : "待满足", ready ? "good" : "bad")
     ),
     conditions,
+    dualCondition(entry),
     entry.issues.length ? bulletList(entry.issues) : null
   );
 }

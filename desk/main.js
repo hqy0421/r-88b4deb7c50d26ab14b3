@@ -1,4 +1,5 @@
 import { ApprovalLedger } from "../approval/ledger.js";
+import { SignoffJournal } from "../approval/signoff.js";
 import { EvidenceTransport } from "../evidence/transport.js";
 import { Workspace } from "../evidence/workspace.js";
 import { ArtifactLoader } from "../runtime/operation.js";
@@ -30,11 +31,12 @@ function createDesk() {
   const transport = new EvidenceTransport();
   const workspace = new Workspace(transport);
   const ledger = new ApprovalLedger(window.localStorage);
+  const signoffs = new SignoffJournal(window.localStorage);
   const loader = new ArtifactLoader(transport);
   const register = new ConfirmationRegister(window.localStorage);
-  const service = new ConfirmationService(ledger, loader, register);
-  const journal = new HandoffJournal(window.localStorage);
-  return new DeskModel({ workspace, ledger, loader, register, service, journal });
+  const service = new ConfirmationService(ledger, loader, register, signoffs);
+  const journal = new HandoffJournal(window.localStorage, signoffs);
+  return new DeskModel({ workspace, ledger, loader, register, service, journal, signoffs });
 }
 
 function render(model, root) {
@@ -118,6 +120,8 @@ function bind(root, model) {
   root.addEventListener("input", event => {
     if (event.target.id === "operator") model.operator = event.target.value;
     if (event.target.id === "reason") model.reason = event.target.value;
+    if (event.target.id === "signoff-reviewer") model.signoffReviewer = event.target.value;
+    if (event.target.id === "signoff-note") model.signoffNote = event.target.value;
   });
 
   root.addEventListener("change", event => {
@@ -156,6 +160,10 @@ function bind(root, model) {
     const form = event.target;
     if (form.id === "scope-form") {
       void run(() => withLock(() => model.saveScope()));
+    }
+    if (form.id === "signoff-form") {
+      const portId = form.dataset.port || "layout";
+      void run(() => withLock(() => model.submitSignoff(portId)));
     }
     if (form.id === "compare-form") {
       const selected = form.querySelector("#compare-build").value;
@@ -198,7 +206,12 @@ function bind(root, model) {
   });
 
   window.addEventListener("storage", event => {
-    const storageKeys = [model.ledger.storageKey, model.register.storageKey, model.handoffs.journal.storageKey];
+    const storageKeys = [
+      model.ledger.storageKey,
+      model.register.storageKey,
+      model.handoffs.journal.storageKey,
+      model.signoffs?.storageKey
+    ];
     if (storageKeys.includes(event.key)) {
       if (!model.session.dirty && !model.busy && model.session.stale) model.reloadScope();
       update();

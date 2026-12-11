@@ -15,9 +15,9 @@ function impactOfCall(before, after, selected, original) {
   };
 }
 
-function previewTicket(ticket, report, previous, draft, selected, original) {
-  const before = planTicket(report, previous, ticket);
-  const after = planTicket(report, draft, ticket);
+function previewTicket(ticket, report, previous, draft, selected, original, signoffs = null) {
+  const before = planTicket(report, previous, ticket, signoffs);
+  const after = planTicket(report, draft, ticket, signoffs);
   const statuses = before.calls.map((entry, index) => {
     return impactOfCall(entry, after.calls[index], selected, original);
   });
@@ -35,7 +35,7 @@ function previewTicket(ticket, report, previous, draft, selected, original) {
   };
 }
 
-export function projectTicketImpact(session, host) {
+export function projectTicketImpact(session, host, signoffs = null) {
   if (session.stale) {
     return { state: "stale", revision: session.startRevision, changes: [], rows: [] };
   }
@@ -49,7 +49,7 @@ export function projectTicketImpact(session, host) {
     ports: approvalCandidates(report, selected)
   };
   const rows = host.tickets.map(ticket => {
-    return previewTicket(ticket, report, last, proposed, session.selection, session.original);
+    return previewTicket(ticket, report, last, proposed, session.selection, session.original, signoffs);
   });
   const changes = session.changes().filter(row => row.changed);
   const opens = rows.filter(row => row.state === "opens").length;

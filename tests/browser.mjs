@@ -9,6 +9,11 @@ import { listen } from "../serve/local.js";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const candidates = [
   process.env.CHROMIUM_PATH,
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+  "/usr/bin/google-chrome",
+  "/usr/bin/google-chrome-stable",
+  "/snap/bin/chromium",
   "C:/Program Files/Google/Chrome/Application/chrome.exe",
   "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
 ].filter(Boolean);
@@ -128,6 +133,25 @@ async function drive(protocol, url, version) {
     return text;
   }
 
+  async function submitSignoff(reviewer, note = "") {
+    await get(`
+      (() => {
+        const reviewerField = document.getElementById("signoff-reviewer");
+        reviewerField.value = ${JSON.stringify(reviewer)};
+        reviewerField.dispatchEvent(new Event("input", { bubbles: true }));
+        const noteField = document.getElementById("signoff-note");
+        noteField.value = ${JSON.stringify(note)};
+        noteField.dispatchEvent(new Event("input", { bubbles: true }));
+        return true;
+      })()
+    `);
+    await click("submit-signoff");
+    await idle();
+    return await get("document.getElementById('notices').textContent");
+  }
+
+  const signerRowCount = label => get(`document.querySelectorAll('#signoff-layout table[aria-label=${JSON.stringify(label)}] tbody tr').length`);
+
   const resources = () => get(`
     performance.getEntriesByType("resource").filter(row =>
       new URL(row.name).pathname.includes("/artifacts/")
@@ -179,8 +203,40 @@ async function drive(protocol, url, version) {
   await click("view-audit");
   await click("approve-layout");
   const secondApproval = await save("增加排版出口");
+
+  // 第二次保存的批准复核人「浏览器复核」持有排版出口证据，计为第一名复核人；
+  // 卡片此时应显示 1/2，签认表只有批准记录一行。
+  await find('document.querySelector("#signoff-layout")', "signoff card");
+  assert.match(await get('document.querySelector("#signoff-layout").textContent'), /双人签认待满足 1\/2/);
+  assert.equal(await signerRowCount("已计入的独立复核人"), 1);
+  assert.equal(await signerRowCount("宽度出口签认台账"), 0);
+
+  // 第二名不同复核人对同一份出口证据提交独立签认后，双人签认成立。
+  const firstSignoffNotice = await submitSignoff("浏览器复核乙", "独立核对宽度证据");
+  assert.match(firstSignoffNotice, /已记录/);
+  assert.match(firstSignoffNotice, /2\/2/);
+  assert.match(firstSignoffNotice, /现已可签发/);
+  const signoffCardText = await get('document.querySelector("#signoff-layout").textContent');
+  assert.match(signoffCardText, /双人签认完成 2\/2/);
+  assert.match(signoffCardText, /浏览器复核/);
+  assert.match(signoffCardText, /浏览器复核乙/);
+  assert.equal(await signerRowCount("已计入的独立复核人"), 2);
+  assert.equal(await signerRowCount("宽度出口签认台账"), 1);
+  pageChecks.push("layout dual sign: approval reviewer plus independent second reviewer on identical evidence reached 2/2");
+
+  // 同一复核人重复提交幂等：只提示重复，台账不新增行，有效复核人仍为两名。
+  const duplicateNotice = await submitSignoff("浏览器复核乙", "再次提交");
+  assert.match(duplicateNotice, /重复提交只计一次/);
+  assert.equal(await signerRowCount("宽度出口签认台账"), 1);
+  assert.equal(await signerRowCount("已计入的独立复核人"), 2);
+  pageChecks.push("duplicate sign-off by the same reviewer counted once without a new ledger row");
+
   await click("view-confirm");
   await choose("ticket-select", "layout-review");
+  assert.equal(await get('document.querySelector("#ticket-state").dataset.ready'), "true");
+  assert.equal(await get('document.querySelector("#execute-confirmation").disabled'), false);
+  assert.equal(await get('document.querySelector("#dual-layout").dataset.ready'), "true");
+  assert.match(await get('document.querySelector("#dual-layout").textContent'), /已计入：浏览器复核、浏览器复核乙/);
   const layoutStartedMs = await get("performance.now()");
   await click("execute-confirmation");
   await find('document.querySelector("#confirmation-result")?.dataset.status === "confirmed"', "layout confirmation");
@@ -188,7 +244,7 @@ async function drive(protocol, url, version) {
   const layoutResources = await resources();
   assert.deepEqual(layoutResources.map(row => row.path.split("/").at(-1)), ["caption.json", "layout.json"]);
   assert.match(await get('document.querySelector("#confirmation-result").textContent'), /"width":12/);
-  pageChecks.push("added layout: reused caption, fetched layout, issued receipt #2");
+  pageChecks.push("added layout after dual sign-off: reused caption, fetched layout, issued receipt #2");
 
   await click("view-handoff");
   await choose("handoff-receipt", "2");
@@ -196,8 +252,12 @@ async function drive(protocol, url, version) {
   await click("issue-handoff");
   await idle();
   assert.match(await get('document.querySelector("#notices").textContent'), /已签发交接 #1/);
-  assert.match(await get('document.querySelector("[aria-label=交接历史]").textContent'), /仍可使用/);
-  pageChecks.push("layout receipt issued editor handoff #1 from the actual returned width");
+  const handoffHistory = await get('document.querySelector("[aria-label=交接历史]").textContent');
+  assert.match(handoffHistory, /仍可使用/);
+  assert.match(handoffHistory, /已核对两名复核人：浏览器复核、浏览器复核乙/);
+  assert.match(handoffHistory, /核对实际采用的两名复核人及产物/);
+  assert.match(handoffHistory, /layout/);
+  pageChecks.push("layout receipt issued editor handoff #1 carrying and re-checking the two adopted reviewers and their product evidence");
 
   await click("view-audit");
   await click("approve-layout");
@@ -241,13 +301,23 @@ async function drive(protocol, url, version) {
   await protocol.send("Page.reload");
   await find("document.readyState === 'complete'", "document reload");
   await idle();
+  // 重载后签认台账从本地存储恢复：第二条独立签认仍在，证据核对仍为同一份。
+  await find('document.querySelector("#signoff-layout")', "signoff card after reload");
+  assert.equal(await signerRowCount("宽度出口签认台账"), 1);
+  const reloadedSignoffCard = await get('document.querySelector("#signoff-layout").textContent');
+  assert.match(reloadedSignoffCard, /浏览器复核乙/);
+  assert.match(reloadedSignoffCard, /同一份证据/);
+  pageChecks.push("reload preserved the independent sign-off ledger and its evidence match");
   await click("view-history");
   await click("receipt-2");
   assert.equal(await get('document.querySelector("#receipt-detail").dataset.state'), "withdrawn");
   await click("view-handoff");
-  assert.match(await get('document.querySelector("[aria-label=交接历史]").textContent'), /停止使用/);
+  const reloadedHandoffHistory = await get('document.querySelector("[aria-label=交接历史]").textContent');
+  assert.match(reloadedHandoffHistory, /停止使用/);
+  assert.match(reloadedHandoffHistory, /核对实际采用的两名复核人及产物/);
+  assert.match(reloadedHandoffHistory, /浏览器复核乙/);
   assert.equal(protocol.events.filter(event => event.method === "Runtime.exceptionThrown").length, 0);
-  pageChecks.push("reload preserved approval, receipts, and handoff status");
+  pageChecks.push("reload preserved approval, receipts, handoff status, and the recorded two-reviewer credentials");
 
   return {
     browser: version.Browser, userAgent: version["User-Agent"], loopback: url,
@@ -267,6 +337,7 @@ try {
   server = await listen(resolve(root, "dist"));
   browser = spawn(path, [
     "--headless=new", "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
+    "--no-sandbox",
     "--disable-background-networking", "--disable-component-update", "--disable-sync",
     "--disable-default-apps", "--no-first-run", "--no-default-browser-check",
     "--disable-crash-reporter", "--user-data-dir=" + directory, "about:blank"

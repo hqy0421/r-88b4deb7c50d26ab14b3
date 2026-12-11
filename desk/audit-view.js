@@ -1,9 +1,10 @@
 import { describeSignature } from "../contract/abi.js";
 import { printInterval } from "../contract/version.js";
 import { describeWitness } from "../evidence/index.js";
+import { sameEvidence } from "../approval/signoff.js";
 import { scopePreview } from "./scope-preview.js";
 import {
-  badge, bulletList, button, codeText, definitions, details, gridTable,
+  badge, bulletList, button, codeText, definitions, details, displayTime, gridTable,
   labelledInput, message, node, optionList, panel
 } from "./dom.js";
 
@@ -132,6 +133,102 @@ function approvalEditor(model) {
   return section;
 }
 
+function digestShort(digest) {
+  return typeof digest === "string" && digest.length > 16 ? digest.slice(0, 16) + "…" : (digest ?? "—");
+}
+
+function signerTable(status) {
+  if (!status.signers.length) {
+    return message("尚无复核人对当前出口证据的有效签认；保存含该出口的批准范围后，批准复核人计为第一名。");
+  }
+  return gridTable(
+    ["复核人", "结论来源", "记录", "时间", "对应产物证据"],
+    status.signers.map(signer => [
+      node("strong", { class: "signer-name" }, signer.reviewer),
+      badge(signer.source === "scope-approval" ? "批准记录" : "独立签认",
+        signer.source === "scope-approval" ? "accent" : "good"),
+      signer.ref,
+      displayTime(signer.at),
+      codeText(signer.evidence.version + " · " + signer.evidence.artifact + " · " + digestShort(signer.evidence.digest))
+    ]),
+    "已计入的独立复核人"
+  );
+}
+
+function signoffLedgerTable(model, portId, status) {
+  const records = model.signoffRecords(portId);
+  if (!records.length) return message("签认台账中还没有该出口的独立签认记录。");
+  return gridTable(
+    ["编号", "复核人", "备注", "提交时间", "签认版本", "对应产物", "证据核对"],
+    records.map(record => [
+      "#" + record.number,
+      record.reviewer,
+      record.note || "—",
+      displayTime(record.at),
+      codeText(record.evidence.version),
+      codeText(record.evidence.artifact + " · " + digestShort(record.evidence.digest)),
+      badge(sameEvidence(record.evidence, status.required) ? "同一份证据" : "证据不一致",
+        sameEvidence(record.evidence, status.required) ? "good" : "bad")
+    ]),
+    "宽度出口签认台账"
+  );
+}
+
+function signoffCard(model, portId) {
+  const row = model.report.rows.find(item => item.id === portId);
+  const status = model.dualStatus(portId);
+  const card = node("article", { class: "signoff-card", id: "signoff-" + portId, "data-signoff-port": portId });
+  card.append(node("div", { class: "port-heading" },
+    node("div", { class: "port-title" },
+      node("h3", {}, "排版宽度 · 两人签认"),
+      codeText(portId)
+    ),
+    node("div", { class: "chips" },
+      badge(status.ready ? "双人签认完成 " + status.count + "/" + status.requiredCount
+        : "双人签认待满足 " + status.count + "/" + status.requiredCount,
+        status.ready ? "good" : "warning"),
+      status.mismatches.length ? badge("存在证据不符", "bad") : null
+    )
+  ));
+  if (status.required) {
+    card.append(definitions([
+      ["签认对象", (row?.label ?? portId)],
+      ["证据版本", status.required.version],
+      ["宿主能力", status.required.capability],
+      ["对应产物", status.required.artifact],
+      ["产物 SHA-256", codeText(status.required.digest)]
+    ]));
+  }
+  card.append(signerTable(status));
+  if (!status.ready || status.mismatches.length || status.duplicateReviews.length) {
+    card.append(bulletList(status.reasons));
+  }
+  const form = node("form", { id: "signoff-form", class: "signoff-form", "data-port": portId });
+  form.append(
+    labelledInput("input", "signoff-reviewer", "独立复核人姓名（与批准复核人不同）", {
+      value: model.signoffReviewer, required: "", maxlength: 160, autocomplete: "off"
+    }),
+    labelledInput("input", "signoff-note", "签认备注（可选）", {
+      value: model.signoffNote, maxlength: 300, autocomplete: "off"
+    }),
+    node("div", { class: "actions" },
+      button("提交第二份签认", null, { id: "submit-signoff", primary: true, type: "submit" }))
+  );
+  card.append(form);
+  card.append(details("查看签认台账与逐条产物核对", signoffLedgerTable(model, portId, status)));
+  return card;
+}
+
+export function signoffPanel(model) {
+  const portIds = model.dualPortIds();
+  if (!portIds.length) return null;
+  const section = panel("排版宽度出口 · 双人签认",
+    "宽度出口须由两名相互独立的复核人对同一份出口证据（版本、ABI、产物与摘要）分别签认。"
+      + "同一复核人重复提交只计一次；两份签认指向不同版本或产物时不能凑成批准。");
+  for (const portId of portIds) section.append(signoffCard(model, portId));
+  return section;
+}
+
 export function auditView(model) {
   const section = panel("公开出口");
   const controls = node("form", { id: "filter-form", class: "filter-form" },
@@ -150,6 +247,7 @@ export function auditView(model) {
   if (!rows.length) section.append(message("当前条件下没有出口。"));
   return node("div", { class: "stack" },
     node("div", { class: "columns" }, section, approvalEditor(model)),
+    signoffPanel(model),
     scopePreview(model)
   );
 }

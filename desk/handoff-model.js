@@ -48,13 +48,15 @@ export class HandoffModel {
   preview() {
     const { template, receipt, ticket } = this.data();
     if (!template) return null;
-    return prepareHandoff(this.desk.report, this.desk.scope(), receipt, ticket, template);
+    return prepareHandoff(this.desk.report, this.desk.scope(), receipt, ticket, template, this.desk.signoffs);
   }
 
   issue() {
     const { template, receipt, ticket } = this.data();
     if (!template) throw new Error("没有可用的交接模板");
-    const result = this.journal.save(this.desk.report, this.desk.scope(), receipt, ticket, template);
+    const result = this.journal.save(
+      this.desk.report, this.desk.scope(), receipt, ticket, template, this.desk.signoffs
+    );
     if (result.status === "blocked") {
       this.desk.tell(result.reasons.join("；"), "bad");
     } else if (result.status === "existing") {
@@ -65,11 +67,11 @@ export class HandoffModel {
   }
 
   past() {
-    const { report, register, workspace } = this.desk;
+    const { report, register, workspace, signoffs } = this.desk;
     const approval = this.desk.scope();
     return this.journal.list().filter(record => record.build === report.build).reverse().map(record => ({
       record,
-      status: recheckHandoff(record, report, approval, register, workspace.host)
+      status: recheckHandoff(record, report, approval, register, workspace.host, signoffs)
     }));
   }
 }
